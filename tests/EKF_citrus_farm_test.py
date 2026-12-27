@@ -303,7 +303,7 @@ plt.legend()
 plt.grid(True)
 
 plt.tight_layout()
-# plt.savefig(Path("results") / f'citrus_ekf_res.png', dpi=150)
+plt.savefig(Path("results") / "citrus_ekf_res.png", dpi=150)
 
 plt.figure(figsize=(16, 5.5))
 
@@ -351,5 +351,5 @@ plt.legend()
 plt.grid(True)
 
 plt.tight_layout()
-# plt.savefig(Path("results") / f'citrus_ekf_nis.png', dpi=150)
-plt.show()
+plt.savefig(Path("results") / "citrus_ekf_nis.png", dpi=150)
+plt.close("all")

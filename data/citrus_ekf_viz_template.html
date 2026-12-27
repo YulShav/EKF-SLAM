@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CitrusFarm EKF — оценка</title>
+  <style>
+    :root {
+      --bg: #f4f1ea;
+      --panel: #fffcf7;
+      --ink: #1c1916;
+      --muted: #6b645b;
+      --line: #e4ddd2;
+      --rtk: #2f7d4a;
+      --ekf: #1f4e8c;
+      --open: #9a948b;
+      --upd: #111;
+      --rej: #b42318;
+      --accent: #c45c26;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body {
+      font: 14px/1.4 "Segoe UI", system-ui, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 1rem;
+      padding: 12px 18px 8px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel);
+    }
+    header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+    header .sub { color: var(--muted); font-size: 12px; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 8px;
+      padding: 10px 18px;
+    }
+    .stat {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .stat .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+    .stat .v { font-size: 18px; font-variant-numeric: tabular-nums; font-weight: 650; }
+    .stat .u { color: var(--muted); font-size: 12px; }
+    main {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      grid-template-rows: 1fr 160px auto;
+      gap: 10px;
+      padding: 0 18px 16px;
+      height: calc(100% - 148px);
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      position: relative;
+      min-height: 0;
+      overflow: hidden;
+    }
+    #mapCard { min-height: 360px; }
+    .card h2 {
+      position: absolute; left: 10px; top: 8px; z-index: 2;
+      margin: 0; font-size: 12px; color: var(--muted); font-weight: 600;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    #map, #err, #nis { cursor: grab; touch-action: none; }
+    #map.grabbing, #err.grabbing, #nis.grabbing { cursor: grabbing; }
+    #mapCard { grid-row: 1 / 3; }
+    #errCard { grid-column: 2; }
+    #nisCard { grid-column: 2; }
+    .zoom-hint {
+      position: absolute; right: 10px; top: 8px; z-index: 2;
+      font-size: 10px; color: var(--muted);
+    }
+    #mapCard .zoom-hint { top: auto; bottom: 8px; pointer-events: none; }
+    #ctrl {
+      grid-column: 1 / -1;
+      padding: 10px 14px 12px;
+      display: grid;
+      grid-template-columns: auto 1fr auto auto;
+      gap: 10px;
+      align-items: center;
+    }
+    button {
+      border: 1px solid var(--line);
+      background: #fff;
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--ink); }
+    input[type=range] { width: 100%; }
+    #clock { font-variant-numeric: tabular-nums; min-width: 9ch; }
+    .legend {
+      position: absolute; right: 10px; top: 8px; z-index: 2;
+      font-size: 11px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap;
+    }
+    .legend label { cursor: pointer; user-select: none; white-space: nowrap; }
+    .legend label.off { opacity: 0.4; }
+    .legend i { display: inline-block; width: 10px; height: 3px; margin: 0 4px; vertical-align: middle; }
+    #tip {
+      position: absolute; pointer-events: none; display: none;
+      background: #1c1916; color: #fff; font-size: 11px;
+      padding: 4px 6px; border-radius: 4px; z-index: 3; white-space: nowrap;
+    }
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; grid-template-rows: 360px 180px 160px auto; height: auto; }
+      #mapCard, #errCard, #nisCard { grid-column: 1; grid-row: auto; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CitrusFarm EKF <span class="sub" id="titleSub"></span></h1>
+    <div class="sub" id="metaLine"></div>
+  </header>
+  <section class="stats" id="stats"></section>
+  <main>
+    <div class="card" id="mapCard">
+      <h2>Траектория XY</h2>
+      <div class="legend">
+        <label><input type="checkbox" id="layer-rtk" checked><i style="background:var(--rtk)"></i>RTK</label>
+        <label><input type="checkbox" id="layer-ekf" checked><i style="background:var(--ekf)"></i>EKF</label>
+        <label><input type="checkbox" id="layer-open" checked><i style="background:var(--open)"></i>без RTK</label>
+        <label><input type="checkbox" id="layer-upd" checked><i style="background:var(--upd);height:6px;width:6px;border-radius:50%"></i>update</label>
+      </div>
+      <canvas id="map"></canvas>
+      <div class="zoom-hint">колёсико — зум · перетаскивание — сдвиг · двойной клик — сброс</div>
+      <div id="tip"></div>
+    </div>
+    <div class="card" id="errCard">
+      <h2>Hold-out ошибка, м</h2>
+      <div class="zoom-hint">колёсико — зум · перетаскивание — сдвиг</div>
+      <canvas id="err"></canvas>
+    </div>
+    <div class="card" id="nisCard">
+      <h2>NIS перед update</h2>
+      <div class="zoom-hint">двойной клик — сброс</div>
+      <canvas id="nis"></canvas>
+    </div>
+    <div class="card" id="ctrl">
+      <button id="play" type="button">▶</button>
+      <input id="slider" type="range" min="0" max="1000" value="0">
+      <div id="clock">0.0 с</div>
+      <span class="sub">воспроизведение ×20</span>
+    </div>
+  </main>
+  <script id="payload" type="application/json">/*__PAYLOAD__*/null</script>
+  <script>
+    let D;
+    try {
+      const raw = document.getElementById("payload").textContent.replace(/\bNaN\b/g, "null");
+      D = JSON.parse(raw);
+    } catch (err) {
+      document.body.insertAdjacentHTML(
+        "afterbegin",
+        `<p style="padding:16px;color:#b42318">Не удалось прочитать данные отчёта: ${err}</p>`
+      );
+      throw err;
+    }
+    const $ = (id) => document.getElementById(id);
+
+    function fmt(v, d=3) {
+      return Number.isFinite(v) ? v.toFixed(d) : "—";
+    }
+
+    $("titleSub").textContent = `N=${D.meta.n} · раз в ${fmt(D.meta.period_s, 2)} с`;
+    $("metaLine").textContent =
+      `${D.meta.duration_s.toFixed(0)} с · RTK ${D.meta.rtk_hz.toFixed(1)} Гц · ` +
+      `путь RTK ${D.meta.rtk_m.toFixed(0)} м, odom ${D.meta.odom_m.toFixed(0)} м ` +
+      `(×${(D.meta.odom_m / D.meta.rtk_m).toFixed(3)})`;
+
+    const cards = [
+      ["Hold-out средняя", D.stats.hold.mean, "м"],
+      ["Hold-out P95", D.stats.hold.p95, "м"],
+      ["Hold-out макс", D.stats.hold.max, "м"],
+      ["Невязка до update", D.stats.innov_mean, "м"],
+      ["NIS ср. (цель 2)", D.stats.nis_mean, ""],
+      ["Kxx / Kyy", null, `${(D.stats.kxx * 100).toFixed(0)}% / ${(D.stats.kyy * 100).toFixed(0)}%`],
+      ["Update принято", D.stats.accepted, `откл. ${D.stats.rejected}`],
+      ["Без RTK средняя", D.stats.open.mean, "м"],
+    ];
+    $("stats").innerHTML = cards.map(([k, v, u]) =>
+      `<div class="stat"><div class="k">${k}</div><div class="v">${v === null ? u : fmt(v, v >= 10 ? 1 : 3)}` +
+      `${v === null ? "" : ` <span class="u">${u}</span>`}</div></div>`
+    ).join("");
+
+    const tMax = D.meta.duration_s;
+    const slider = $("slider");
+    slider.max = String(Math.floor(tMax * 10));
+    let tCursor = 0;
+    let playing = false;
+    let raf = 0;
+    let lastTs = 0;
+
+    function lowerBound(arr, t) {
+      let lo = 0, hi = arr.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (arr[mid] < t) lo = mid + 1; else hi = mid;
+      }
+      return lo;
+    }
+
+    function atTime(series, t) {
+      if (!series.t.length) return null;
+      const i = Math.min(series.t.length - 1, Math.max(0, lowerBound(series.t, t)));
+      return { i, t: series.t[i], x: series.x[i], y: series.y[i], yaw: series.yaw ? series.yaw[i] : 0 };
+    }
+
+    function getMapBounds() {
+      if (mapBounds) return mapBounds;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const a of [D.rtk.x, D.ekf.x, D.open.x]) {
+        for (const v of a) { if (v < minX) minX = v; if (v > maxX) maxX = v; }
+      }
+      for (const a of [D.rtk.y, D.ekf.y, D.open.y]) {
+        for (const v of a) { if (v < minY) minY = v; if (v > maxY) maxY = v; }
+      }
+      const dx = maxX - minX || 1, dy = maxY - minY || 1;
+      mapBounds = {
+        cx: (minX + maxX) / 2,
+        cy: (minY + maxY) / 2,
+        span: Math.max(dx, dy),
+      };
+      return mapBounds;
+    }
+
+    function fitView(w, h, pad = 0.08) {
+      const b = getMapBounds();
+      return { cx: b.cx, cy: b.cy, s: (1 - 2 * pad) * Math.min(w, h) / b.span };
+    }
+
+    function makeWorld(view, w, h) {
+      return {
+        to(x, y) {
+          return [(x - view.cx) * view.s + w / 2, h / 2 - (y - view.cy) * view.s];
+        },
+        from(sx, sy) {
+          return [view.cx + (sx - w / 2) / view.s, view.cy - (sy - h / 2) / view.s];
+        },
+      };
+    }
+
+    function line(ctx, xs, ys, n, color, width) {
+      ctx.beginPath();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      for (let i = 0; i < n; i++) {
+        const [x, y] = world.to(xs[i], ys[i]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    function dots(ctx, xs, ys, acc, n) {
+      for (let i = 0; i < n; i++) {
+        if (D.updates.t[i] > tCursor) break;
+        const [x, y] = world.to(xs[i], ys[i]);
+        ctx.fillStyle = acc[i] ? "#111" : "#b42318";
+        ctx.beginPath();
+        ctx.arc(x, y, acc[i] ? 2.4 : 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function robot(ctx, pose, color) {
+      if (!pose) return;
+      const [x, y] = world.to(pose.x, pose.y);
+      const yaw = pose.yaw || 0;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(-yaw);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(10, 0); ctx.lineTo(-7, 6); ctx.lineTo(-7, -6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function sizeCanvas(c) {
+      const dpr = window.devicePixelRatio || 1;
+      const w = c.clientWidth, h = c.clientHeight;
+      if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+        c.width = Math.round(w * dpr);
+        c.height = Math.round(h * dpr);
+      }
+      const ctx = c.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return ctx;
+    }
+
+    let world = null;
+    let mapView = null;
+    let mapUserView = false;
+    let mapBounds = null;
+    let mapDrag = null;
+    let mapSuppressClick = false;
+    const PLOT = { left: 48, right: 14, top: 28, bottom: 24 };
+    let viewT0 = 0;
+    let viewT1 = tMax;
+
+    function layerOn(id) {
+      const el = $(id);
+      return !el || el.checked;
+    }
+
+    function niceNum(range, round) {
+      const exp = Math.floor(Math.log10(range || 1));
+      const frac = range / Math.pow(10, exp);
+      let nice;
+      if (round) {
+        if (frac < 1.5) nice = 1;
+        else if (frac < 3) nice = 2;
+        else if (frac < 7) nice = 5;
+        else nice = 10;
+      } else {
+        if (frac <= 1) nice = 1;
+        else if (frac <= 2) nice = 2;
+        else if (frac <= 5) nice = 5;
+        else nice = 10;
+      }
+      return nice * Math.pow(10, exp);
+    }
+
+    function niceScale(max, n) {
+      const lo = Math.max(max, 1e-6);
+      const step = niceNum(lo / Math.max(n, 1), true);
+      const niceMax = Math.max(step, Math.ceil(lo / step) * step);
+      const ticks = [];
+      const nTick = Math.round(niceMax / step);
+      for (let i = 0; i <= nTick; i++) ticks.push(i * step);
+      return { max: niceMax, ticks, step };
+    }
+
+    function xTicks(t0, t1, n) {
+      const span = t1 - t0 || 1;
+      const step = niceNum(span / Math.max(n, 1), true);
+      const start = Math.ceil((t0 - step * 1e-9) / step) * step;
+      const ticks = [];
+      for (let t = start; t <= t1 + step * 1e-6; t += step) {
+        ticks.push(Number(t.toFixed(8)));
+      }
+      return { ticks, step };
+    }
+
+    function fmtTick(v, step) {
+      const x = Math.round(v / step) * step;
+      if (Math.abs(x) < step * 1e-9) return "0";
+      if (step >= 1) return x.toFixed(0);
+      if (step >= 0.1) return x.toFixed(1);
+      return x.toFixed(2);
+    }
+
+    function visibleMax(xs, ys, t0, t1) {
+      let m = 0, any = false;
+      for (let i = 0; i < xs.length; i++) {
+        if (xs[i] < t0 || xs[i] > t1) continue;
+        if (xs[i] > tCursor) break;
+        if (!Number.isFinite(ys[i])) continue;
+        m = Math.max(m, ys[i]);
+        any = true;
+      }
+      return any ? m : 0;
+    }
+
+    function plotToTime(canvas, clientX) {
+      const rect = canvas.getBoundingClientRect();
+      const w = canvas.clientWidth;
+      const { left, right } = PLOT;
+      const frac = (clientX - rect.left - left) / (w - left - right || 1);
+      return viewT0 + Math.min(1, Math.max(0, frac)) * (viewT1 - viewT0);
+    }
+
+    function setView(t0, t1) {
+      const minSpan = Math.min(5, tMax);
+      const span = Math.min(tMax, Math.max(minSpan, t1 - t0));
+      let a = t0, b = t0 + span;
+      if (a < 0) { a = 0; b = span; }
+      if (b > tMax) { b = tMax; a = tMax - span; }
+      if (a < 0) a = 0;
+      viewT0 = a;
+      viewT1 = b;
+      drawAll();
+    }
+
+    function drawMapGrid(ctx, w, h) {
+      const [xL, yTop] = world.from(0, 0);
+      const [xR, yBot] = world.from(w, h);
+      const x0 = Math.min(xL, xR), x1 = Math.max(xL, xR);
+      const y0 = Math.min(yBot, yTop), y1 = Math.max(yBot, yTop);
+      const xt = xTicks(x0, x1, 6);
+      const yt = xTicks(y0, y1, 6);
+      ctx.font = "10px system-ui";
+      ctx.strokeStyle = "#eee8de";
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#9a948b";
+      ctx.textBaseline = "alphabetic";
+      for (const x of xt.ticks) {
+        const [sx] = world.to(x, y0);
+        ctx.beginPath();
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx, h);
+        ctx.stroke();
+        ctx.textAlign = sx < 40 ? "left" : sx > w - 40 ? "right" : "left";
+        ctx.fillText(fmtTick(x, xt.step), sx + 4, h - 8);
+      }
+      ctx.textAlign = "left";
+      for (const y of yt.ticks) {
+        const p = world.to(x0, y);
+        const sy = p[1];
+        ctx.beginPath();
+        ctx.moveTo(0, sy);
+        ctx.lineTo(w, sy);
+        ctx.stroke();
+        if (sy > 24 && sy < h - 18) ctx.fillText(fmtTick(y, yt.step), 8, sy - 4);
+      }
+    }
+
+    function drawMap() {
+      const ctx = sizeCanvas($("map"));
+      const w = ctx.canvas.clientWidth, h = ctx.canvas.clientHeight;
+      ctx.clearRect(0, 0, w, h);
+      if (!mapView) mapView = fitView(w, h);
+      world = makeWorld(mapView, w, h);
+      drawMapGrid(ctx, w, h);
+      const ie = Math.min(D.ekf.t.length, lowerBound(D.ekf.t, tCursor) + 1);
+      const io = Math.min(D.open.t.length, lowerBound(D.open.t, tCursor) + 1);
+      const ir = Math.min(D.rtk.t.length, lowerBound(D.rtk.t, tCursor) + 1);
+      const iu = Math.min(D.updates.t.length, lowerBound(D.updates.t, tCursor) + 1);
+      if (layerOn("layer-open")) {
+        line(ctx, D.open.x, D.open.y, io, "#9a948b", 1.2);
+        robot(ctx, atTime(D.open, tCursor), "#9a948b");
+      }
+      if (layerOn("layer-rtk")) line(ctx, D.rtk.x, D.rtk.y, ir, "#2f7d4a", 2.4);
+      if (layerOn("layer-ekf")) {
+        line(ctx, D.ekf.x, D.ekf.y, ie, "#1f4e8c", 2);
+        robot(ctx, atTime(D.ekf, tCursor), "#1f4e8c");
+      }
+      if (layerOn("layer-upd")) dots(ctx, D.updates.x, D.updates.y, D.updates.accepted, iu);
+    }
+
+    function drawSeries(canvas, xs, ys, color, extra) {
+      const ctx = sizeCanvas(canvas);
+      const w = ctx.canvas.clientWidth, h = ctx.canvas.clientHeight;
+      ctx.clearRect(0, 0, w, h);
+      const { left, right, top, bottom } = PLOT;
+      const full = viewT0 <= 1e-6 && viewT1 >= tMax - 1e-6;
+      let rawMax = extra.maxY || 1e-6;
+      if (!full) {
+        rawMax = Math.max(visibleMax(xs, ys, viewT0, viewT1) * 1.15, extra.yFloor || 0.05);
+        if (extra.hLine != null) rawMax = Math.max(rawMax, extra.hLine * 1.05);
+      }
+      const yScale = niceScale(rawMax, extra.yTicks || 4);
+      const maxY = yScale.max;
+      const x0 = viewT0, x1 = viewT1;
+      const X = (t) => left + (t - x0) / (x1 - x0 || 1) * (w - left - right);
+      const Y = (v) => top + (1 - v / maxY) * (h - top - bottom);
+
+      ctx.font = "10px system-ui";
+      ctx.strokeStyle = "#eee8de";
+      ctx.lineWidth = 1;
+      for (const v of yScale.ticks) {
+        ctx.beginPath();
+        ctx.moveTo(left, Y(v));
+        ctx.lineTo(w - right, Y(v));
+        ctx.stroke();
+      }
+      const xt = xTicks(x0, x1, 5);
+      for (const t of xt.ticks) {
+        ctx.beginPath();
+        ctx.moveTo(X(t), top);
+        ctx.lineTo(X(t), h - bottom);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = "#e4ddd2";
+      ctx.beginPath();
+      ctx.moveTo(left, top);
+      ctx.lineTo(left, h - bottom);
+      ctx.lineTo(w - right, h - bottom);
+      ctx.stroke();
+
+      ctx.fillStyle = "#6b645b";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      for (const v of yScale.ticks) {
+        ctx.fillText(fmtTick(v, yScale.step), left - 6, Y(v));
+      }
+      ctx.textBaseline = "top";
+      for (const t of xt.ticks) {
+        const x = X(t);
+        ctx.textAlign = x < left + 16 ? "left" : x > w - right - 16 ? "right" : "center";
+        ctx.fillText(fmtTick(t, xt.step), x, h - bottom + 4);
+      }
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+
+      if (extra.hLine != null && extra.hLine <= maxY) {
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = "#c45c26";
+        ctx.beginPath();
+        ctx.moveTo(left, Y(extra.hLine));
+        ctx.lineTo(w - right, Y(extra.hLine));
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#c45c26";
+        ctx.textAlign = "right";
+        ctx.fillText(extra.hLabel || "", w - right, Y(extra.hLine) - 4);
+        ctx.textAlign = "left";
+      }
+
+      let clipped = false;
+      ctx.beginPath();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      let started = false;
+      for (let i = 0; i < xs.length; i++) {
+        if (xs[i] > tCursor) break;
+        if (xs[i] > x1) break;
+        if (xs[i] < x0 && !(i + 1 < xs.length && xs[i + 1] >= x0 && xs[i + 1] <= tCursor)) continue;
+        if (Number.isFinite(ys[i]) && ys[i] > maxY) clipped = true;
+        const x = X(Math.min(Math.max(xs[i], x0), x1));
+        const y = Y(Math.min(Math.max(ys[i] || 0, 0), maxY));
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      if (clipped) {
+        ctx.fillStyle = "#c45c26";
+        ctx.textAlign = "right";
+        ctx.fillText("пик обрезан", w - right, top + 10);
+        ctx.textAlign = "left";
+      }
+
+      if (tCursor >= x0 && tCursor <= x1) {
+        ctx.strokeStyle = "#1c1916";
+        ctx.beginPath();
+        ctx.moveTo(X(tCursor), top);
+        ctx.lineTo(X(tCursor), h - bottom);
+        ctx.stroke();
+      }
+    }
+
+    function drawAll() {
+      drawMap();
+      const eMax = Math.max(D.stats.hold.p95 * 3, D.stats.hold.max * 0.5, 0.5);
+      drawSeries($("err"), D.holdout.t, D.holdout.err, "#b42318", { maxY: eMax, yFloor: 0.05 });
+      drawSeries($("nis"), D.updates.t, D.updates.nis, "#1f4e8c", {
+        maxY: Math.max(D.meta.gate * 1.2, 4),
+        hLine: D.meta.gate,
+        hLabel: `порог ${D.meta.gate.toFixed(1)}`,
+        yFloor: 1,
+      });
+      $("clock").textContent = `${tCursor.toFixed(1)} с`;
+    }
+
+    function setTime(t, fromSlider) {
+      tCursor = Math.min(tMax, Math.max(0, t));
+      if (!fromSlider) slider.value = String(Math.round(tCursor * 10));
+      drawAll();
+    }
+
+    ["layer-rtk", "layer-ekf", "layer-open", "layer-upd"].forEach((id) => {
+      $(id).addEventListener("change", () => {
+        $(id).parentElement.classList.toggle("off", !$(id).checked);
+        drawAll();
+      });
+    });
+
+    let drag = null;
+    function onPlotWheel(ev) {
+      ev.preventDefault();
+      const t = plotToTime(ev.currentTarget, ev.clientX);
+      const span = viewT1 - viewT0;
+      const factor = ev.deltaY > 0 ? 1.2 : 1 / 1.2;
+      const newSpan = span * factor;
+      const frac = span > 0 ? (t - viewT0) / span : 0.5;
+      setView(t - frac * newSpan, t - frac * newSpan + newSpan);
+    }
+    function onPlotDown(ev) {
+      if (ev.button !== 0) return;
+      drag = { x: ev.clientX, t0: viewT0, t1: viewT1, w: ev.currentTarget.clientWidth };
+      ev.currentTarget.classList.add("grabbing");
+    }
+    window.addEventListener("mousemove", (ev) => {
+      if (drag) {
+        const plotW = drag.w - PLOT.left - PLOT.right;
+        const dt = -(ev.clientX - drag.x) / (plotW || 1) * (drag.t1 - drag.t0);
+        setView(drag.t0 + dt, drag.t1 + dt);
+      }
+      if (mapDrag && mapView) {
+        const dx = ev.clientX - mapDrag.x;
+        const dy = ev.clientY - mapDrag.y;
+        if (Math.abs(dx) + Math.abs(dy) > 4) mapDrag.moved = true;
+        mapView = {
+          cx: mapDrag.cx - dx / mapView.s,
+          cy: mapDrag.cy + dy / mapView.s,
+          s: mapView.s,
+        };
+        mapUserView = true;
+        drawAll();
+      }
+    });
+    window.addEventListener("mouseup", () => {
+      if (drag) {
+        $("err").classList.remove("grabbing");
+        $("nis").classList.remove("grabbing");
+        drag = null;
+      }
+      if (mapDrag) {
+        if (mapDrag.moved) mapSuppressClick = true;
+        $("map").classList.remove("grabbing");
+        mapDrag = null;
+      }
+    });
+    ["err", "nis"].forEach((id) => {
+      const c = $(id);
+      c.addEventListener("wheel", onPlotWheel, { passive: false });
+      c.addEventListener("mousedown", onPlotDown);
+      c.addEventListener("dblclick", () => setView(0, tMax));
+    });
+
+    slider.addEventListener("input", () => setTime(Number(slider.value) / 10, true));
+    $("play").addEventListener("click", () => {
+      playing = !playing;
+      $("play").textContent = playing ? "❚❚" : "▶";
+      lastTs = 0;
+      if (playing) raf = requestAnimationFrame(tick);
+      else cancelAnimationFrame(raf);
+    });
+
+    function tick(now) {
+      if (!playing) return;
+      if (!lastTs) lastTs = now;
+      const dt = (now - lastTs) / 1000;
+      lastTs = now;
+      let t = tCursor + dt * 20;
+      if (t >= tMax) { t = tMax; playing = false; $("play").textContent = "▶"; }
+      setTime(t);
+      if (playing) raf = requestAnimationFrame(tick);
+    }
+
+    $("map").addEventListener("wheel", (ev) => {
+      ev.preventDefault();
+      const canvas = $("map");
+      const rect = canvas.getBoundingClientRect();
+      const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      if (!mapView) mapView = fitView(w, h);
+      const [wx, wy] = makeWorld(mapView, w, h).from(mx, my);
+      const sFit = fitView(w, h).s;
+      const factor = ev.deltaY > 0 ? 1 / 1.2 : 1.2;
+      const newS = Math.min(sFit * 50, Math.max(sFit * 0.6, mapView.s * factor));
+      mapView = {
+        cx: wx - (mx - w / 2) / newS,
+        cy: wy + (my - h / 2) / newS,
+        s: newS,
+      };
+      mapUserView = true;
+      drawAll();
+    }, { passive: false });
+    $("map").addEventListener("mousedown", (ev) => {
+      if (ev.button !== 0 || !mapView) return;
+      mapDrag = { x: ev.clientX, y: ev.clientY, cx: mapView.cx, cy: mapView.cy, moved: false };
+      $("map").classList.add("grabbing");
+    });
+    $("map").addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      mapUserView = false;
+      mapView = null;
+      drawAll();
+    });
+    $("map").addEventListener("mousemove", (ev) => {
+      if (mapDrag) return;
+      const rect = $("map").getBoundingClientRect();
+      const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+      if (!world) return;
+      let best = 1e9, bt = tCursor;
+      const n = Math.min(D.ekf.t.length, 4000);
+      const step = Math.max(1, Math.floor(D.ekf.t.length / n));
+      for (let i = 0; i < D.ekf.t.length; i += step) {
+        const [x, y] = world.to(D.ekf.x[i], D.ekf.y[i]);
+        const d = (x - mx) ** 2 + (y - my) ** 2;
+        if (d < best) { best = d; bt = D.ekf.t[i]; }
+      }
+      const tip = $("tip");
+      const pose = atTime(D.ekf, bt);
+      const ho = atTime({ t: D.holdout.t, x: D.holdout.err, y: D.holdout.err }, bt);
+      tip.style.display = "block";
+      tip.style.left = `${mx + 12}px`;
+      tip.style.top = `${my + 12}px`;
+      tip.textContent = `${bt.toFixed(1)} с · EKF ${pose ? fmt(pose.x, 2) + ", " + fmt(pose.y, 2) : ""}` +
+        (ho ? ` · err ${fmt(ho.x, 3)} м` : "");
+    });
+    $("map").addEventListener("mouseleave", () => { $("tip").style.display = "none"; });
+    $("map").addEventListener("click", (ev) => {
+      if (mapSuppressClick) { mapSuppressClick = false; return; }
+      const rect = $("map").getBoundingClientRect();
+      const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+      if (!world) return;
+      let best = 1e9, bt = tCursor;
+      for (let i = 0; i < D.ekf.t.length; i++) {
+        const [x, y] = world.to(D.ekf.x[i], D.ekf.y[i]);
+        const d = (x - mx) ** 2 + (y - my) ** 2;
+        if (d < best) { best = d; bt = D.ekf.t[i]; }
+      }
+      setTime(bt);
+    });
+
+    window.addEventListener("resize", () => {
+      if (!mapUserView) mapView = null;
+      drawAll();
+    });
+    setTime(tMax);
+  </script>
+</body>
+</html>
